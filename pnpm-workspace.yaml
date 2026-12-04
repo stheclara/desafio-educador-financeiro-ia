@@ -1,3 +1,10 @@
 allowBuilds:
   '@google/genai': true
   protobufjs: true
+
+overrides:
+  '@google/genai>ws': '8.23.0'
+  'eslint>cross-spawn': '7.1.0'
+  'minimatch>brace-expansion': '5.0.12'
+  '@tailwindcss/node>source-map-js': '1.2.2'
+  'eslint-plugin-react-hooks>zod': '4.6.6'

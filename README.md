@@ -397,7 +397,8 @@ pnpm install
 Crie um arquivo `.env` na raiz do projeto seguindo o `.env.example`:
 
 ```env
-VITE_GEMINI_API_KEY=sua_chave_aqui
+GEMINI_API_KEY=sua_chave_aqui
+GEMINI_ENABLED=false
 ```
 
 Inicie o ambiente de desenvolvimento:
@@ -415,7 +416,8 @@ A chave da API não deve ser enviada para o repositório.
 Utilize o arquivo `.env.example` como referência:
 
 ```env
-VITE_GEMINI_API_KEY=
+GEMINI_API_KEY=
+GEMINI_ENABLED=false
 ```
 
 > **Importante:** o arquivo `.env` deve permanecer no `.gitignore`.
