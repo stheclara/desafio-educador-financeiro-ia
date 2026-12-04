@@ -16,6 +16,7 @@ import { Button } from '../components/Button'
 import { buildChatPrompt } from '../services/ai/buildChatPrompt'
 import { buildFinancialPrompt } from '../services/ai/buildFinancialPrompt'
 import {
+  GeminiError,
   generateChatResponse,
   generateFinancialAnalysis,
 } from '../services/ai/gemini'
@@ -23,6 +24,14 @@ import type {
   ChatMessage,
   Simulation,
 } from '../types/Simulation'
+
+function getGeminiErrorMessage(error: unknown): string {
+  if (error instanceof GeminiError) {
+    return error.message
+  }
+
+  return 'Ocorreu um erro inesperado. Tente novamente mais tarde.'
+}
 
 const analysisRequests = new Map<
   string,
@@ -245,6 +254,9 @@ export function SimulationResultPage() {
   const [error, setError] =
     useState('')
 
+  const [errorStatus, setErrorStatus] =
+    useState<number | null>(null)
+
   const [question, setQuestion] =
     useState('')
 
@@ -357,10 +369,12 @@ export function SimulationResultPage() {
           return
         }
 
-        console.error(error)
+        setError(getGeminiErrorMessage(error))
 
-        setError(
-          'Não foi possível gerar a análise financeira. Verifique sua conexão e tente novamente.',
+        setErrorStatus(
+          error instanceof GeminiError
+            ? error.status
+            : null,
         )
       })
       .finally(() => {
@@ -382,6 +396,7 @@ export function SimulationResultPage() {
     try {
       setIsLoading(true)
       setError('')
+      setErrorStatus(null)
 
       const result =
         await requestFinancialAnalysis(
@@ -393,11 +408,14 @@ export function SimulationResultPage() {
         result,
       )
     } catch (error) {
-      console.error(error)
+      setError(getGeminiErrorMessage(error))
 
-      setError(
-        'Não foi possível gerar a análise financeira. Verifique sua conexão e tente novamente.',
+      setErrorStatus(
+        error instanceof GeminiError
+          ? error.status
+          : null,
       )
+
     } finally {
       setIsLoading(false)
     }
@@ -513,11 +531,7 @@ export function SimulationResultPage() {
         ),
       )
     } catch (error) {
-      console.error(error)
-
-      setChatError(
-        'Não foi possível responder à sua pergunta neste momento. Tente novamente.',
-      )
+      setChatError(getGeminiErrorMessage(error))
     } finally {
       setIsSending(false)
     }
@@ -671,24 +685,31 @@ export function SimulationResultPage() {
             error && (
               <div>
                 <h3 className="text-lg font-semibold text-foreground">
-                  Não conseguimos
-                  gerar sua análise
+                  {errorStatus === 503
+                    ? 'Análise temporariamente indisponível'
+                    : 'Não conseguimos gerar sua análise'}
                 </h3>
 
                 <p className="mt-2 text-sm text-red-500">
                   {error}
                 </p>
 
-                <div className="mt-5">
-                  <Button
-                    type="button"
-                    onClick={
-                      handleRetry
-                    }
-                  >
-                    Tentar novamente
-                  </Button>
-                </div>
+                {errorStatus === 503 ? (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    Os dados da sua simulação continuam disponíveis.
+                  </p>
+                ) : (
+                  <div className="mt-5">
+                    <Button
+                      type="button"
+                      onClick={
+                        handleRetry
+                      }
+                    >
+                      Tentar novamente
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
 
