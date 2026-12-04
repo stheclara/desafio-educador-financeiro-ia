@@ -18,7 +18,7 @@ function jsonResponse(
   })
 }
 
-export default async function handler(request: Request) {
+export async function POST(request: Request) {
   if (request.method !== 'POST') {
     return jsonResponse(
       { error: 'Método não permitido.' },
@@ -148,4 +148,11 @@ export default async function handler(request: Request) {
       500,
     )
   }
+}
+export function GET() {
+  return jsonResponse(
+    { error: 'Método não permitido.' },
+    405,
+    { Allow: 'POST' },
+  )
 }
