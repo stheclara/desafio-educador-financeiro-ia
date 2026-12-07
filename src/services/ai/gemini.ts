@@ -1,5 +1,30 @@
+import type {
+  ChatMessage,
+  Simulation,
+  SimulationData,
+} from '../../types/Simulation'
 
 const REQUEST_TIMEOUT_MS = 60000
+const MAX_QUESTION_LENGTH = 1000
+const MAX_HISTORY_MESSAGES = 4
+const MAX_HISTORY_MESSAGE_LENGTH = 1500
+const MAX_ANALYSIS_LENGTH = 3000
+
+type AnalysisRequest = {
+  operation: 'analysis'
+  simulation: SimulationData
+}
+
+type ChatRequest = {
+  operation: 'chat'
+  simulation: SimulationData
+  question: string
+  analysis: string
+  chatHistory: {
+    role: 'user' | 'assistant'
+    content: string
+  }[]
+}
 
 export class GeminiError extends Error {
   public readonly status: number
@@ -14,8 +39,22 @@ export class GeminiError extends Error {
   }
 }
 
+function getSimulationData(
+  simulation: Simulation,
+): SimulationData {
+  return {
+    profession: simulation.profession,
+    hobbies: simulation.hobbies,
+    monthlyIncome: simulation.monthlyIncome,
+    monthlyExpenses: simulation.monthlyExpenses,
+    currentSavings: simulation.currentSavings,
+    financialGoal: simulation.financialGoal,
+    goalAmount: simulation.goalAmount,
+  }
+}
+
 async function requestGemini(
-  prompt: string,
+  payload: AnalysisRequest | ChatRequest,
 ): Promise<string> {
   const controller = new AbortController()
 
@@ -29,7 +68,7 @@ async function requestGemini(
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     })
 
@@ -52,6 +91,13 @@ async function requestGemini(
         case 415:
           throw new GeminiError(
             'Não foi possível processar os dados enviados.',
+            response.status,
+          )
+
+        case 408:
+        case 504:
+          throw new GeminiError(
+            'O serviço demorou muito para responder. Tente novamente mais tarde.',
             response.status,
           )
 
@@ -105,13 +151,54 @@ async function requestGemini(
 }
 
 export async function generateFinancialAnalysis(
-  prompt: string,
+  simulation: Simulation,
 ) {
-  return requestGemini(prompt)
+  return requestGemini({
+    operation: 'analysis',
+    simulation: getSimulationData(simulation),
+  })
 }
 
 export async function generateChatResponse(
-  prompt: string,
+  simulation: Simulation,
+  question: string,
+  chatHistory: ChatMessage[] = [],
 ) {
-  return requestGemini(prompt)
+  const trimmedQuestion = question.trim()
+
+  if (
+    !trimmedQuestion ||
+    trimmedQuestion.length > MAX_QUESTION_LENGTH
+  ) {
+    throw new GeminiError(
+      'A pergunta deve conter entre 1 e 1.000 caracteres.',
+      400,
+    )
+  }
+
+  return requestGemini({
+    operation: 'chat',
+
+    simulation: getSimulationData(simulation),
+
+    question: trimmedQuestion,
+
+    analysis: (simulation.analysis ?? '').slice(
+      0,
+      MAX_ANALYSIS_LENGTH,
+    ),
+
+    chatHistory: chatHistory
+      .slice(-MAX_HISTORY_MESSAGES)
+      .map((message) => ({
+        role: message.role,
+        content: message.content.trim().slice(
+          0,
+          message.role === 'user'
+            ? MAX_QUESTION_LENGTH
+            : MAX_HISTORY_MESSAGE_LENGTH,
+        ),
+      }))
+      .filter((message) => message.content.trim().length > 0),
+  })
 }

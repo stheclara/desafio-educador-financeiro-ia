@@ -1,4 +1,9 @@
-import { useState } from 'react'
+
+import {
+  updateStoredSimulations,
+  notifyStorageError,
+} from '../services/simulationStorage'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { Button } from '../components/Button'
@@ -9,6 +14,13 @@ import type { SimulationData } from '../types/Simulation'
 import { formatCurrency } from '../utils/formatCurrency'
 
 const TOTAL_STEPS = 7
+const MAX_AMOUNT_IN_CENTS = 99_999_999_999
+
+const TEXT_LIMITS = {
+  profession: 100,
+  hobbies: 300,
+  financialGoal: 500,
+} as const
 
 const initialData: SimulationData = {
   profession: '',
@@ -26,6 +38,10 @@ export function SimulationFormPage() {
   const [formData, setFormData] =
     useState<SimulationData>(initialData)
 
+  const [isSaving, setIsSaving] = useState(false)
+
+  const savingRef = useRef(false)
+
   const navigate = useNavigate()
 
   function handleNextStep() {
@@ -38,7 +54,7 @@ export function SimulationFormPage() {
   }
 
   function handlePreviousStep() {
-    if (currentStep > 1) {
+    if (currentStep > 1 && !savingRef.current) {
       setCurrentStep((step) => step - 1)
     }
   }
@@ -47,6 +63,10 @@ export function SimulationFormPage() {
     field: keyof SimulationData,
     value: string,
   ) {
+    if (savingRef.current) {
+      return
+    }
+
     setFormData((currentData) => ({
       ...currentData,
       [field]: formatCurrency(value),
@@ -54,84 +74,123 @@ export function SimulationFormPage() {
   }
 
   function handleTextChange(
-    field: keyof SimulationData,
+    field: keyof typeof TEXT_LIMITS,
     value: string,
   ) {
+    if (savingRef.current) {
+      return
+    }
+
     setFormData((currentData) => ({
       ...currentData,
-      [field]: value,
+      [field]: value.slice(0, TEXT_LIMITS[field]),
     }))
   }
 
-  function currencyHasValue(value: string) {
-    const numericValue = value.replace(/\D/g, '')
+  function currencyHasValue(
+    value: string,
+    allowZero = false,
+  ) {
+    if (!value || formatCurrency(value) !== value) {
+      return false
+    }
 
-    return Number(numericValue) > 0
+    const cents = Number(value.replace(/\D/g, ''))
+
+    return (
+      Number.isSafeInteger(cents) &&
+      cents >= (allowZero ? 0 : 1) &&
+      cents <= MAX_AMOUNT_IN_CENTS
+    )
   }
 
-  function isCurrentStepValid() {
-    switch (currentStep) {
+  function isCurrentStepValid(step = currentStep) {
+    switch (step) {
       case 1:
-        return formData.profession.trim().length >= 2
+        return (
+          formData.profession.trim().length >= 2 &&
+          formData.profession.length <= TEXT_LIMITS.profession
+        )
 
       case 2:
-        return formData.hobbies.trim().length >= 2
+        return (
+          formData.hobbies.trim().length >= 2 &&
+          formData.hobbies.length <= TEXT_LIMITS.hobbies
+        )
 
       case 3:
-        return currencyHasValue(
-          formData.monthlyIncome,
-        )
+        return currencyHasValue(formData.monthlyIncome)
 
       case 4:
-        return currencyHasValue(
-          formData.monthlyExpenses,
-        )
+        return currencyHasValue(formData.monthlyExpenses)
 
       case 5:
-        return formData.currentSavings.trim() !== ''
+        return currencyHasValue(
+          formData.currentSavings,
+          true,
+        )
 
       case 6:
         return (
-          formData.financialGoal.trim().length >= 3
+          formData.financialGoal.trim().length >= 3 &&
+          formData.financialGoal.length <= TEXT_LIMITS.financialGoal
         )
 
       case 7:
-        return currencyHasValue(
-          formData.goalAmount,
-        )
+        return currencyHasValue(formData.goalAmount)
 
       default:
         return false
     }
   }
 
-  function handleFinish() {
-    if (!isCurrentStepValid()) {
+  async function handleFinish() {
+    if (savingRef.current) {
       return
     }
 
-    const simulation = {
-      ...formData,
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
+    for (let step = 1; step <= TOTAL_STEPS; step++) {
+      if (!isCurrentStepValid(step)) {
+        setCurrentStep(step)
+        return
+      }
     }
 
-    const simulations = JSON.parse(
-      localStorage.getItem(
-        'finora-simulations',
-      ) ?? '[]',
-    )
+    savingRef.current = true
+    setIsSaving(true)
 
-    simulations.push(simulation)
+    try {
+      const simulation = {
+        ...formData,
+        profession: formData.profession.trim(),
+        hobbies: formData.hobbies.trim(),
+        financialGoal: formData.financialGoal.trim(),
+        id: crypto.randomUUID(),
+        createdAt: new Date().toISOString(),
+      }
 
-    localStorage.setItem(
-      'finora-simulations',
-      JSON.stringify(simulations),
-    )
+      const storageResult =
+        await updateStoredSimulations(
+          (currentSimulations) => [
+            ...currentSimulations,
+            simulation,
+          ],
+        )
 
-    navigate(
-      `/resultado/${simulation.id}`,
-    )
+      if (!storageResult.success) {
+        notifyStorageError(storageResult.reason)
+        return
+      }
+
+      navigate(
+        `/resultado/${simulation.id}`,
+      )
+    } catch {
+      notifyStorageError('write-failed')
+    } finally {
+      savingRef.current = false
+      setIsSaving(false)
+    }
   }
 
   function renderCurrentStep() {
@@ -140,10 +199,12 @@ export function SimulationFormPage() {
         return (
           <Input
             id="profession"
+            maxLength={TEXT_LIMITS.profession}
             label="Qual é a sua profissão?"
             type="text"
             placeholder="Ex.: Designer, estudante, vendedora..."
             value={formData.profession}
+            disabled={isSaving}
             onChange={(event) =>
               handleTextChange(
                 'profession',
@@ -157,10 +218,12 @@ export function SimulationFormPage() {
         return (
           <Input
             id="hobbies"
+            maxLength={TEXT_LIMITS.hobbies}
             label="Quais são seus hobbies?"
             type="text"
             placeholder="Ex.: jogos, leitura, viagens... ou nenhum"
             value={formData.hobbies}
+            disabled={isSaving}
             onChange={(event) =>
               handleTextChange(
                 'hobbies',
@@ -179,6 +242,7 @@ export function SimulationFormPage() {
             inputMode="numeric"
             placeholder="R$ 0,00"
             value={formData.monthlyIncome}
+            disabled={isSaving}
             onChange={(event) =>
               handleCurrencyChange(
                 'monthlyIncome',
@@ -197,6 +261,7 @@ export function SimulationFormPage() {
             inputMode="numeric"
             placeholder="R$ 0,00"
             value={formData.monthlyExpenses}
+            disabled={isSaving}
             onChange={(event) =>
               handleCurrencyChange(
                 'monthlyExpenses',
@@ -215,6 +280,7 @@ export function SimulationFormPage() {
             inputMode="numeric"
             placeholder="R$ 0,00"
             value={formData.currentSavings}
+            disabled={isSaving}
             onChange={(event) =>
               handleCurrencyChange(
                 'currentSavings',
@@ -228,10 +294,12 @@ export function SimulationFormPage() {
         return (
           <Input
             id="financial-goal"
+            maxLength={TEXT_LIMITS.financialGoal}
             label="Qual é o seu principal objetivo financeiro?"
             type="text"
             placeholder="Ex.: montar uma reserva de emergência"
             value={formData.financialGoal}
+            disabled={isSaving}
             onChange={(event) =>
               handleTextChange(
                 'financialGoal',
@@ -250,6 +318,7 @@ export function SimulationFormPage() {
             inputMode="numeric"
             placeholder="R$ 0,00"
             value={formData.goalAmount}
+            disabled={isSaving}
             onChange={(event) =>
               handleCurrencyChange(
                 'goalAmount',
@@ -276,6 +345,13 @@ export function SimulationFormPage() {
         personalizados.
       </p>
 
+      <p className="mt-3 text-xs text-muted-foreground">
+        Seus dados ficam salvos neste navegador e podem ser
+        enviados ao serviço de IA quando ativo. Não informe
+        senhas, CPF ou dados bancários. Evite dispositivos
+        compartilhados.
+      </p>
+
       <div className="mt-8">
         <ProgressBar
           currentStep={currentStep}
@@ -294,7 +370,7 @@ export function SimulationFormPage() {
             <Button
               type="button"
               onClick={handlePreviousStep}
-              disabled={currentStep === 1}
+              disabled={currentStep === 1 || isSaving}
             >
               Voltar
             </Button>
@@ -303,7 +379,7 @@ export function SimulationFormPage() {
               <Button
                 type="button"
                 onClick={handleNextStep}
-                disabled={!isCurrentStepValid()}
+                disabled={!isCurrentStepValid() || isSaving}
               >
                 Continuar
               </Button>
@@ -311,9 +387,11 @@ export function SimulationFormPage() {
               <Button
                 type="button"
                 onClick={handleFinish}
-                disabled={!isCurrentStepValid()}
+                disabled={!isCurrentStepValid() || isSaving}
               >
-                Finalizar simulação
+                {isSaving
+                  ? 'Salvando...'
+                  : 'Finalizar simulação'}
               </Button>
             )}
           </div>

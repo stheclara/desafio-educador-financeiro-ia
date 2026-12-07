@@ -1,3 +1,4 @@
+import { readStoredSimulations, updateStoredSimulations, notifyStorageError } from '../services/simulationStorage'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { ArrowLeft, Send } from 'lucide-react'
@@ -11,8 +12,7 @@ import {
 import { Link, useParams } from 'react-router-dom'
 
 import { Button } from '../components/Button'
-import { buildChatPrompt } from '../services/ai/buildChatPrompt'
-import { generateChatResponse } from '../services/ai/gemini'
+import { GeminiError, generateChatResponse } from '../services/ai/gemini'
 import type {
   ChatMessage,
   Simulation,
@@ -73,6 +73,8 @@ function formatCurrency(value: number) {
     currency: 'BRL',
   })
 }
+
+const MAX_QUESTION_LENGTH = 1000
 
 const markdownComponents = {
   h1: ({
@@ -236,20 +238,28 @@ const markdownComponents = {
 export function SimulationHistoryDetailsPage() {
   const { id } = useParams()
 
-  const [simulations, setSimulations] =
-    useState<Simulation[]>(() =>
-      JSON.parse(
-        localStorage.getItem(
-          'finora-simulations',
-        ) ?? '[]',
-      ),
-    )
+  const [storageResult, setStorageResult] =
+    useState(readStoredSimulations)
+
+  const simulations = storageResult.success ? storageResult.simulations : []
+
+  useEffect(() => {
+    function refresh(event: StorageEvent) {
+      if (event.key === 'finora-simulations' || event.key === null) {
+        setStorageResult(readStoredSimulations())
+      }
+    }
+    window.addEventListener('storage', refresh)
+    return () => window.removeEventListener('storage', refresh)
+  }, [])
 
   const [question, setQuestion] =
     useState('')
 
   const [isSending, setIsSending] =
     useState(false)
+
+  const sendingRef = useRef(false)
 
   const [chatError, setChatError] =
     useState('')
@@ -270,6 +280,27 @@ export function SimulationHistoryDetailsPage() {
     simulation?.chatHistory?.length,
     isSending,
   ])
+
+  if (!storageResult.success) {
+    return (
+      <main>
+        <Link to="/historico" className="inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline">
+          <ArrowLeft size={18} /> Voltar ao histórico
+        </Link>
+        <div role="alert" className="mt-8 rounded-xl border border-border bg-card p-8 text-center">
+          <h1 className="text-xl font-semibold text-foreground">Não foi possível acessar o histórico</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            {storageResult.reason === 'corrupted'
+              ? 'Dados inválidos encontrados. As alterações foram bloqueadas para preservar o histórico.'
+              : 'Verifique as permissões de armazenamento do navegador.'}
+          </p>
+          <div className="mt-6">
+            <Button type="button" onClick={() => setStorageResult(readStoredSimulations())}>Tentar novamente</Button>
+          </div>
+        </div>
+      </main>
+    )
+  }
 
   if (!simulation) {
     return (
@@ -327,59 +358,55 @@ export function SimulationHistoryDetailsPage() {
     const trimmedQuestion =
       question.trim()
 
-    if (!trimmedQuestion || isSending) {
+    if (!trimmedQuestion || isSending || sendingRef.current) {
       return
     }
 
-    const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: trimmedQuestion,
-      createdAt: new Date().toISOString(),
+    if (question.length > MAX_QUESTION_LENGTH) {
+      setChatError('A pergunta deve ter no máximo 1.000 caracteres.')
+      return
     }
 
-    const historyWithQuestion = [
-      ...chatHistory,
-      userMessage,
-    ]
-
-    const simulationsWithQuestion =
-      simulations.map((item) =>
-        item.id === currentSimulation.id
-          ? {
-              ...item,
-              chatHistory:
-                historyWithQuestion,
-            }
-          : item,
-      )
-
-    setSimulations(
-      simulationsWithQuestion,
-    )
-
-    localStorage.setItem(
-      'finora-simulations',
-      JSON.stringify(
-        simulationsWithQuestion,
-      ),
-    )
-
-    setQuestion('')
-    setChatError('')
+    sendingRef.current = true
     setIsSending(true)
 
     try {
-      const prompt = buildChatPrompt(
-        currentSimulation,
-        trimmedQuestion,
-        chatHistory,
-      )
+      const userMessage: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        content: trimmedQuestion,
+        createdAt: new Date().toISOString(),
+      }
 
-      const response =
-        await generateChatResponse(
-          prompt,
+      const questionResult = await updateStoredSimulations((items) => {
+        const target = items.find((item) => item.id === currentSimulation.id)
+        if (!target) return null
+
+        return items.map((item) =>
+          item.id === target.id
+            ? { ...item, chatHistory: [...(item.chatHistory ?? []), userMessage] }
+            : item,
         )
+      })
+
+      setStorageResult(readStoredSimulations())
+      if (!questionResult.success) {
+        notifyStorageError(questionResult.reason)
+        return
+      }
+
+      const target = questionResult.simulations.find((item) => item.id === currentSimulation.id)
+      if (!target) {
+        setChatError('A simulação não está mais disponível no histórico.')
+        return
+      }
+
+      const previousHistory = (target.chatHistory ?? []).filter(
+        (message) => message.id !== userMessage.id,
+      )
+      setQuestion('')
+      setChatError('')
+      const response = await generateChatResponse(target, trimmedQuestion, previousHistory)
 
       if (!response.trim()) {
         throw new Error(
@@ -394,41 +421,32 @@ export function SimulationHistoryDetailsPage() {
         createdAt: new Date().toISOString(),
       }
 
-      const completeHistory = [
-        ...historyWithQuestion,
-        assistantMessage,
-      ]
+      const responseResult = await updateStoredSimulations((items) => {
+        const updatedTarget = items.find((item) => item.id === target.id)
+        if (!updatedTarget || !updatedTarget.chatHistory?.some((message) => message.id === userMessage.id)) {
+          return null
+        }
 
-      const updatedSimulations =
-        simulationsWithQuestion.map(
-          (item) =>
-            item.id ===
-            currentSimulation.id
-              ? {
-                  ...item,
-                  chatHistory:
-                    completeHistory,
-                }
-              : item,
+        return items.map((item) =>
+          item.id === target.id
+            ? { ...item, chatHistory: [...(item.chatHistory ?? []), assistantMessage] }
+            : item,
         )
+      })
 
-      setSimulations(
-        updatedSimulations,
-      )
-
-      localStorage.setItem(
-        'finora-simulations',
-        JSON.stringify(
-          updatedSimulations,
-        ),
-      )
+      setStorageResult(readStoredSimulations())
+      if (!responseResult.success) {
+        if (responseResult.reason === 'not-found') {
+          setChatError('A simulação ou a pergunta não está mais disponível no histórico.')
+        } else {
+          notifyStorageError(responseResult.reason)
+        }
+        return
+      }
     } catch (error) {
-      console.error(error)
-
-      setChatError(
-        'Não foi possível responder à sua pergunta neste momento. Tente novamente.',
-      )
+      setChatError(error instanceof GeminiError ? error.message : 'Ocorreu um erro inesperado. Tente novamente mais tarde.')
     } finally {
+      sendingRef.current = false
       setIsSending(false)
     }
   }
@@ -437,6 +455,7 @@ export function SimulationHistoryDetailsPage() {
     event: KeyboardEvent<HTMLTextAreaElement>,
   ) {
     if (
+      !event.nativeEvent.isComposing &&
       event.key === 'Enter' &&
       !event.shiftKey
     ) {
@@ -559,6 +578,9 @@ export function SimulationHistoryDetailsPage() {
           {currentSimulation.analysis ? (
             <div className="min-w-0 break-words text-foreground">
               <ReactMarkdown
+                skipHtml
+                disallowedElements={['img', 'a']}
+                unwrapDisallowed
                 remarkPlugins={[remarkGfm]}
                 components={
                   markdownComponents
@@ -618,6 +640,9 @@ export function SimulationHistoryDetailsPage() {
                     {message.role ===
                     'assistant' ? (
                       <ReactMarkdown
+                        skipHtml
+                        disallowedElements={['img', 'a']}
+                        unwrapDisallowed
                         remarkPlugins={[
                           remarkGfm,
                         ]}
@@ -674,9 +699,10 @@ export function SimulationHistoryDetailsPage() {
             <textarea
               id="finora-question"
               value={question}
+              maxLength={MAX_QUESTION_LENGTH}
               onChange={(event) =>
                 setQuestion(
-                  event.target.value,
+                  event.target.value.slice(0, MAX_QUESTION_LENGTH),
                 )
               }
               onKeyDown={
@@ -687,6 +713,12 @@ export function SimulationHistoryDetailsPage() {
               disabled={isSending}
               className="mt-2 w-full resize-none rounded-xl border border-border bg-input px-4 py-3 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
             />
+
+            <p className="mt-1 text-right text-xs text-muted-foreground">
+
+              {question.length}/{MAX_QUESTION_LENGTH} caracteres
+
+            </p>
 
             <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-xs text-muted-foreground">
@@ -701,6 +733,7 @@ export function SimulationHistoryDetailsPage() {
                 }
                 disabled={
                   question.trim() === '' ||
+                      question.length > MAX_QUESTION_LENGTH ||
                   isSending
                 }
               >

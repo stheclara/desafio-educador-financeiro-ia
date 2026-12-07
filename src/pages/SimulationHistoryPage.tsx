@@ -1,5 +1,11 @@
-import { useState } from 'react'
 import {
+  readStoredSimulations,
+  updateStoredSimulations,
+  notifyStorageError,
+} from '../services/simulationStorage'
+import { useState, useEffect } from 'react'
+import {
+  AlertTriangle,
   CalendarDays,
   ChevronRight,
   Target,
@@ -63,16 +69,33 @@ function calculateEstimatedMonths(simulation: Simulation) {
 }
 
 export function SimulationHistoryPage() {
-  const [simulations, setSimulations] =
-    useState<Simulation[]>(() =>
-      JSON.parse(
-        localStorage.getItem(
-          'finora-simulations',
-        ) ?? '[]',
-      ),
+  const [storageResult, setStorageResult] =
+    useState(readStoredSimulations)
+
+  useEffect(() => {
+    function handleStorageChange(event: StorageEvent) {
+      if (
+        event.key === 'finora-simulations' ||
+        event.key === null
+      ) {
+        setStorageResult(readStoredSimulations())
+      }
+    }
+
+    window.addEventListener(
+      'storage',
+      handleStorageChange,
     )
 
-  function handleDelete(id: string) {
+    return () => {
+      window.removeEventListener(
+        'storage',
+        handleStorageChange,
+      )
+    }
+  }, [])
+
+  async function handleDelete(id: string) {
     const shouldDelete = window.confirm(
       'Tem certeza que deseja excluir esta simulação? Essa ação não poderá ser desfeita.',
     )
@@ -81,19 +104,61 @@ export function SimulationHistoryPage() {
       return
     }
 
-    const updatedSimulations =
-      simulations.filter(
-        (simulation) =>
-          simulation.id !== id,
-      )
-
-    localStorage.setItem(
-      'finora-simulations',
-      JSON.stringify(updatedSimulations),
+    const result = await updateStoredSimulations(
+      (currentSimulations) =>
+        currentSimulations.some((simulation) => simulation.id === id)
+          ? currentSimulations.filter((simulation) => simulation.id !== id)
+          : null,
     )
 
-    setSimulations(updatedSimulations)
+    setStorageResult(readStoredSimulations())
+
+    if (!result.success) {
+      notifyStorageError(result.reason)
+    }
   }
+
+  if (!storageResult.success) {
+    return (
+      <main>
+        <h1 className="text-3xl font-semibold text-foreground">
+          Histórico de Simulações
+        </h1>
+
+        <div
+          role="alert"
+          className="mt-8 rounded-xl border border-border bg-card p-8 text-center"
+        >
+          <AlertTriangle
+            size={40}
+            className="mx-auto text-amber-500"
+          />
+
+          <h2 className="mt-4 text-lg font-semibold text-foreground">
+            Não foi possível acessar o histórico
+          </h2>
+
+          <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted-foreground">
+            {storageResult.reason === 'corrupted'
+              ? 'Foram encontrados dados inválidos no histórico. As alterações foram bloqueadas para evitar a perda das informações existentes.'
+              : 'Não foi possível acessar o armazenamento do navegador. Verifique as permissões de armazenamento.'}
+          </p>
+
+          <button
+            type="button"
+            onClick={() =>
+              setStorageResult(readStoredSimulations())
+            }
+            className="mt-6 inline-flex rounded-lg bg-primary px-4 py-3 font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      </main>
+    )
+  }
+
+  const simulations = storageResult.simulations
 
   if (simulations.length === 0) {
     return (

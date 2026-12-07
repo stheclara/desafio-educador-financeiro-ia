@@ -1,3 +1,4 @@
+import { readStoredSimulations, updateStoredSimulations, notifyStorageError } from '../services/simulationStorage'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
@@ -13,8 +14,6 @@ import {
 import { useParams } from 'react-router-dom'
 
 import { Button } from '../components/Button'
-import { buildChatPrompt } from '../services/ai/buildChatPrompt'
-import { buildFinancialPrompt } from '../services/ai/buildFinancialPrompt'
 import {
   GeminiError,
   generateChatResponse,
@@ -49,13 +48,8 @@ function requestFinancialAnalysis(
     return existingRequest
   }
 
-  const prompt =
-    buildFinancialPrompt(simulation)
-
   const request =
-    generateFinancialAnalysis(
-      prompt,
-    ).finally(() => {
+    generateFinancialAnalysis(simulation).finally(() => {
       analysisRequests.delete(
         simulation.id,
       )
@@ -69,13 +63,8 @@ function requestFinancialAnalysis(
   return request
 }
 
-function getStoredSimulations(): Simulation[] {
-  return JSON.parse(
-    localStorage.getItem(
-      'finora-simulations',
-    ) ?? '[]',
-  )
-}
+
+const MAX_QUESTION_LENGTH = 1000
 
 const markdownComponents = {
   h1: ({
@@ -227,312 +216,168 @@ const markdownComponents = {
 
 export function SimulationResultPage() {
   const { id } = useParams()
+  return <SimulationResultContent key={id} id={id} />
+}
 
-  const [simulations, setSimulations] =
-    useState<Simulation[]>(
-      getStoredSimulations,
-    )
-
-  const simulation = simulations.find(
-    (item) => item.id === id,
-  )
-
-  const [analysis, setAnalysis] =
-    useState(
-      simulation?.analysis ?? '',
-    )
-
-  const [isLoading, setIsLoading] =
-    useState(
-      () =>
-        Boolean(
-          simulation &&
-            !simulation.analysis,
-        ),
-    )
-
-  const [error, setError] =
-    useState('')
-
-  const [errorStatus, setErrorStatus] =
-    useState<number | null>(null)
-
-  const [question, setQuestion] =
-    useState('')
-
-  const [isSending, setIsSending] =
-    useState(false)
-
-  const [chatError, setChatError] =
-    useState('')
-
-  const chatEndRef =
-    useRef<HTMLDivElement>(null)
-
-  const chatHistory =
-    simulation?.chatHistory ?? []
+function SimulationResultContent({ id }: { id: string | undefined }) {
+  const [storageResult, setStorageResult] = useState(readStoredSimulations)
+  const simulation = storageResult.success
+    ? storageResult.simulations.find((item) => item.id === id)
+    : undefined
+  const analysis = simulation?.analysis ?? ''
+  const [isLoading, setIsLoading] = useState(() => Boolean(simulation && !analysis))
+  const [error, setError] = useState('')
+  const [errorStatus, setErrorStatus] = useState<number | null>(null)
+  const [question, setQuestion] = useState('')
+  const [isSending, setIsSending] = useState(false)
+  const sendingRef = useRef(false)
+  const [chatError, setChatError] = useState('')
+  const chatEndRef = useRef<HTMLDivElement>(null)
+  const [attempt, setAttempt] = useState(0)
+  const chatHistory = simulation?.chatHistory ?? []
+  const needsAnalysis = Boolean(simulation && !analysis)
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({
-      behavior: 'smooth',
-      block: 'end',
-    })
-  }, [
-    simulation?.chatHistory?.length,
-    isSending,
-  ])
-
-  function saveAnalysis(
-    simulationId: string,
-    result: string,
-  ) {
-    setAnalysis(result)
-
-    setSimulations(
-      (currentSimulations) => {
-        const updatedSimulations =
-          currentSimulations.map(
-            (item) =>
-              item.id ===
-              simulationId
-                ? {
-                    ...item,
-                    analysis:
-                      result,
-                  }
-                : item,
-          )
-
-        localStorage.setItem(
-          'finora-simulations',
-          JSON.stringify(
-            updatedSimulations,
-          ),
-        )
-
-        return updatedSimulations
-      },
-    )
-  }
-
-  useEffect(() => {
-    if (
-      !simulation ||
-      simulation.analysis
-    ) {
-      return
+    function handleStorageChange(event: StorageEvent) {
+      if (event.key === 'finora-simulations' || event.key === null) {
+        setStorageResult(readStoredSimulations())
+      }
     }
+    window.addEventListener('storage', handleStorageChange)
+    return () => window.removeEventListener('storage', handleStorageChange)
+  }, [])
 
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [chatHistory.length, isSending])
+
+  useEffect(() => {
+    if (!needsAnalysis) return
     let cancelled = false
-
-    const simulationId =
-      simulation.id
-
-    requestFinancialAnalysis(
-      simulation,
-    )
-      .then((result) => {
-        if (cancelled) {
-          return
-        }
-
-        setAnalysis(result)
-
-        setSimulations(
-          (currentSimulations) => {
-            const updatedSimulations =
-              currentSimulations.map(
-                (item) =>
-                  item.id ===
-                  simulationId
-                    ? {
-                        ...item,
-                        analysis:
-                          result,
-                      }
-                    : item,
-              )
-
-            localStorage.setItem(
-              'finora-simulations',
-              JSON.stringify(
-                updatedSimulations,
-              ),
-            )
-
-            return updatedSimulations
-          },
-        )
-      })
-      .catch((error) => {
-        if (cancelled) {
-          return
-        }
-
-        setError(getGeminiErrorMessage(error))
-
-        setErrorStatus(
-          error instanceof GeminiError
-            ? error.status
-            : null,
-        )
-      })
-      .finally(() => {
+    const current = readStoredSimulations()
+    const target = current.success
+      ? current.simulations.find((item) => item.id === id)
+      : undefined
+    if (!target || target.analysis) {
+      // Defer the state update to avoid synchronous updates inside effects.
+      void Promise.resolve().then(() => {
         if (!cancelled) {
+          setStorageResult(readStoredSimulations())
           setIsLoading(false)
         }
       })
-
-    return () => {
-      cancelled = true
-    }
-  }, [simulation])
-
-  async function handleRetry() {
-    if (!simulation) {
-      return
+      return () => { cancelled = true }
     }
 
-    try {
-      setIsLoading(true)
-      setError('')
-      setErrorStatus(null)
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        setIsLoading(true)
+        setError('')
+        setErrorStatus(null)
+      }
+    })
+    void requestFinancialAnalysis(target)
+      .then(async (result) => {
+        if (cancelled) return
+        const saved = await updateStoredSimulations((items) => {
+          const existing = items.find((item) => item.id === target.id)
+          if (!existing) return null
+          if (existing.analysis || cancelled) return items
+          return items.map((item) =>
+            item.id === target.id ? { ...item, analysis: result } : item,
+          )
+        })
+        if (cancelled) return
+        setStorageResult(readStoredSimulations())
+        if (!saved.success) {
+          notifyStorageError(saved.reason)
+          setError('Não foi possível salvar a análise no navegador.')
+        }
+      })
+      .catch((failure: unknown) => {
+        if (cancelled) return
+        setError(getGeminiErrorMessage(failure))
+        setErrorStatus(failure instanceof GeminiError ? failure.status : null)
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false)
+      })
+    return () => { cancelled = true }
+  }, [id, needsAnalysis, attempt])
 
-      const result =
-        await requestFinancialAnalysis(
-          simulation,
-        )
-
-      saveAnalysis(
-        simulation.id,
-        result,
-      )
-    } catch (error) {
-      setError(getGeminiErrorMessage(error))
-
-      setErrorStatus(
-        error instanceof GeminiError
-          ? error.status
-          : null,
-      )
-
-    } finally {
-      setIsLoading(false)
-    }
+  function handleRetry() {
+    if (!simulation || isLoading) return
+    setIsLoading(true)
+    setError('')
+    setErrorStatus(null)
+    setAttempt((value) => value + 1)
   }
 
   async function handleSendQuestion() {
-    if (!simulation) {
+    if (!simulation) return
+    const trimmedQuestion = question.trim()
+    if (!trimmedQuestion || isSending || sendingRef.current) return
+    if (question.length > MAX_QUESTION_LENGTH) {
+      setChatError('A pergunta deve ter no máximo 1.000 caracteres.')
       return
     }
-
-    const trimmedQuestion =
-      question.trim()
-
-    if (
-      !trimmedQuestion ||
-      isSending
-    ) {
-      return
-    }
-
-    const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: trimmedQuestion,
-      createdAt: new Date().toISOString(),
-    }
-
-    const currentChatHistory =
-      simulation.chatHistory ?? []
-
-    const historyWithQuestion = [
-      ...currentChatHistory,
-      userMessage,
-    ]
-
-    const simulationsWithQuestion =
-      simulations.map((item) =>
-        item.id === simulation.id
-          ? {
-              ...item,
-              chatHistory:
-                historyWithQuestion,
-            }
-          : item,
-      )
-
-    setSimulations(
-      simulationsWithQuestion,
-    )
-
-    localStorage.setItem(
-      'finora-simulations',
-      JSON.stringify(
-        simulationsWithQuestion,
-      ),
-    )
-
-    setQuestion('')
-    setChatError('')
+    sendingRef.current = true
     setIsSending(true)
-
     try {
-      const prompt = buildChatPrompt(
-        simulation,
-        trimmedQuestion,
-        currentChatHistory,
-      )
-
-      const response =
-        await generateChatResponse(
-          prompt,
-        )
-
-      if (!response.trim()) {
-        throw new Error(
-          'A IA retornou uma resposta vazia.',
-        )
+      const userMessage: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: 'user',
+        content: trimmedQuestion,
+        createdAt: new Date().toISOString(),
       }
-
+      const savedQuestion = await updateStoredSimulations((items) => {
+        if (!items.some((item) => item.id === simulation.id)) return null
+        return items.map((item) =>
+          item.id === simulation.id
+            ? { ...item, chatHistory: [...(item.chatHistory ?? []), userMessage] }
+            : item,
+        )
+      })
+      setStorageResult(readStoredSimulations())
+      if (!savedQuestion.success) {
+        notifyStorageError(savedQuestion.reason)
+        return
+      }
+      const target = savedQuestion.simulations.find((item) => item.id === simulation.id)
+      if (!target) return
+      const previousHistory = (target.chatHistory ?? []).filter(
+        (message) => message.id !== userMessage.id,
+      )
+      setQuestion('')
+      setChatError('')
+      const response = await generateChatResponse(target, trimmedQuestion, previousHistory)
+      if (!response.trim()) throw new Error('A IA retornou uma resposta vazia.')
       const assistantMessage: ChatMessage = {
         id: crypto.randomUUID(),
         role: 'assistant',
         content: response,
         createdAt: new Date().toISOString(),
       }
-
-      const completeHistory = [
-        ...historyWithQuestion,
-        assistantMessage,
-      ]
-
-      const updatedSimulations =
-        simulationsWithQuestion.map(
-          (item) =>
-            item.id ===
-            simulation.id
-              ? {
-                  ...item,
-                  chatHistory:
-                    completeHistory,
-                }
-              : item,
+      const savedResponse = await updateStoredSimulations((items) => {
+        const existing = items.find((item) => item.id === target.id)
+        if (!existing || !existing.chatHistory?.some((message) => message.id === userMessage.id)) {
+          return null
+        }
+        return items.map((item) =>
+          item.id === target.id
+            ? { ...item, chatHistory: [...(item.chatHistory ?? []), assistantMessage] }
+            : item,
         )
-
-      setSimulations(
-        updatedSimulations,
-      )
-
-      localStorage.setItem(
-        'finora-simulations',
-        JSON.stringify(
-          updatedSimulations,
-        ),
-      )
-    } catch (error) {
-      setChatError(getGeminiErrorMessage(error))
+      })
+      setStorageResult(readStoredSimulations())
+      if (!savedResponse.success) {
+        notifyStorageError(savedResponse.reason)
+        setChatError('Não foi possível salvar a resposta no navegador.')
+      }
+    } catch (failure) {
+      setChatError(getGeminiErrorMessage(failure))
     } finally {
+      sendingRef.current = false
       setIsSending(false)
     }
   }
@@ -541,6 +386,7 @@ export function SimulationResultPage() {
     event: KeyboardEvent<HTMLTextAreaElement>,
   ) {
     if (
+      !event.nativeEvent.isComposing &&
       event.key === 'Enter' &&
       !event.shiftKey
     ) {
@@ -548,6 +394,33 @@ export function SimulationResultPage() {
 
       void handleSendQuestion()
     }
+  }
+
+  if (!storageResult.success) {
+    return (
+      <main>
+        <h1 className="text-2xl font-bold text-foreground">
+          Não foi possível acessar a simulação
+        </h1>
+        <p role="alert" className="mt-2 text-sm text-muted-foreground">
+          {storageResult.reason === 'corrupted'
+            ? 'Foram encontrados dados inválidos. As alterações foram bloqueadas para preservar o histórico.'
+            : 'Não foi possível acessar o armazenamento do navegador.'}
+        </p>
+        <div className="mt-5">
+          <Button type="button" onClick={() => {
+            const current = readStoredSimulations()
+            setStorageResult(current)
+            setError('')
+            setErrorStatus(null)
+            setIsLoading(current.success && current.simulations.some((item) => item.id === id && !item.analysis))
+            setAttempt((value) => value + 1)
+          }}>
+            Tentar novamente
+          </Button>
+        </div>
+      </main>
+    )
   }
 
   if (!simulation) {
@@ -662,7 +535,7 @@ export function SimulationResultPage() {
         </p>
 
         <div className="mt-5 min-w-0 rounded-xl border border-border bg-card p-4 sm:p-6">
-          {isLoading && (
+          {isLoading && !analysis && (
             <div className="space-y-4">
               <div className="h-5 w-2/3 animate-pulse rounded bg-skeleton-base" />
 
@@ -682,7 +555,7 @@ export function SimulationResultPage() {
           )}
 
           {!isLoading &&
-            error && (
+            !analysis && error && (
               <div>
                 <h3 className="text-lg font-semibold text-foreground">
                   {errorStatus === 503
@@ -713,11 +586,12 @@ export function SimulationResultPage() {
               </div>
             )}
 
-          {!isLoading &&
-            !error &&
-            analysis && (
+          {analysis && (
               <div className="min-w-0 break-words text-foreground">
                 <ReactMarkdown
+                  skipHtml
+                  disallowedElements={['img', 'a']}
+                  unwrapDisallowed
                   remarkPlugins={[
                     remarkGfm,
                   ]}
@@ -732,9 +606,7 @@ export function SimulationResultPage() {
         </div>
       </section>
 
-      {!isLoading &&
-        !error &&
-        analysis && (
+      {analysis && (
           <section className="mt-10">
             <h2 className="text-2xl font-semibold text-foreground">
               Converse com a Finora
@@ -785,6 +657,9 @@ export function SimulationResultPage() {
                         {message.role ===
                         'assistant' ? (
                           <ReactMarkdown
+                            skipHtml
+                            disallowedElements={['img', 'a']}
+                            unwrapDisallowed
                             remarkPlugins={[
                               remarkGfm,
                             ]}
@@ -846,9 +721,10 @@ export function SimulationResultPage() {
                 <textarea
                   id="finora-question"
                   value={question}
+                  maxLength={MAX_QUESTION_LENGTH}
                   onChange={(event) =>
                     setQuestion(
-                      event.target.value,
+                      event.target.value.slice(0, MAX_QUESTION_LENGTH),
                     )
                   }
                   onKeyDown={
@@ -859,6 +735,12 @@ export function SimulationResultPage() {
                   disabled={isSending}
                   className="mt-2 w-full resize-none rounded-xl border border-border bg-input px-4 py-3 text-foreground outline-none transition placeholder:text-muted-foreground focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
                 />
+
+                <p className="mt-1 text-right text-xs text-muted-foreground">
+
+                  {question.length}/{MAX_QUESTION_LENGTH} caracteres
+
+                </p>
 
                 <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs text-muted-foreground">
@@ -875,6 +757,7 @@ export function SimulationResultPage() {
                     disabled={
                       question.trim() ===
                         '' ||
+                      question.length > MAX_QUESTION_LENGTH ||
                       isSending
                     }
                   >

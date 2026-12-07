@@ -26,13 +26,13 @@ A experiência começa com uma simulação em etapas, na qual o usuário informa
 
 A profissão e os hobbies ajudam a fornecer contexto adicional para a Inteligência Artificial, permitindo que as orientações sejam mais personalizadas quando essas informações forem relevantes.
 
-A partir desses dados, a aplicação utiliza **Inteligência Artificial Generativa** para produzir uma análise financeira personalizada.
+A partir desses dados, a aplicação utiliza Inteligência Artificial Generativa para produzir uma análise financeira personalizada.
 
-Após receber a análise, o usuário pode conversar imediatamente com a **Finora** na própria página de resultado, fazendo novas perguntas sobre sua situação e seu planejamento financeiro.
+Após receber a análise, o usuário pode conversar imediatamente com a Finora na própria página de resultado, fazendo novas perguntas sobre sua situação e seu planejamento financeiro.
 
 As simulações, análises e conversas ficam armazenadas no histórico e podem ser consultadas posteriormente. Ao acessar os detalhes de uma simulação, o usuário encontra novamente a análise e todo o histórico da conversa.
 
-O projeto foi desenvolvido como parte de um desafio prático da **Digital Innovation One (DIO)**, utilizando o projeto **Planej.ai** como base técnica e referência.
+O projeto foi desenvolvido como parte de um desafio prático da Digital Innovation One (DIO), utilizando o projeto Planej.ai como base técnica e referência.
 
 ---
 
