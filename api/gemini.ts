@@ -266,7 +266,7 @@ export async function POST(request: Request) {
   try {
     const rateLimit = await checkGlobalRateLimit()
 
-    if (!rateLimit.allowed) {
+    if (rateLimit.allowed === false) {
       if (rateLimit.reason === 'unavailable') {
         return jsonResponse(
           { error: 'Serviço temporariamente indisponível.' },
